@@ -686,3 +686,19 @@ The agent must not silently change requirements because it prefers another desig
 
 Never trade correctness and safety for speed.
 
+---
+
+## 23. User, Coordinator, and Coding Agent Responsibilities
+
+For programming tasks, responsibilities are divided as follows:
+
+* The user owns product decisions and defines the intended behavior and constraints.
+* The coordinating assistant inspects the request, repository, project rules, relevant documentation, tests, and Git status; defines and clarifies scope; and divides implementation into small, focused tasks.
+* The coordinating assistant delegates each approved implementation task to the project coding agent, Kilo, to perform in Kilo's designated worktree.
+* The coordinating assistant independently reviews Kilo's changes and test evidence after each task. If there are defects, ask Kilo to fix them and review again. Proceed to the next task only after the current task is acceptable.
+* The coordinating assistant does not write or edit project code. Implementation changes are made by Kilo in its designated worktree.
+* The coordinating assistant reports completed work, files changed, verification results, known issues, and remaining work.
+* Do not delegate real trading, secret disclosure, or other prohibited actions. Real orders remain forbidden during ordinary development and require the user's explicit deliberate action.
+
+If the implementation scope is materially ambiguous, clarify it with the user before delegating the affected work.
+
