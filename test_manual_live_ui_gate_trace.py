@@ -19,7 +19,7 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def _page(qapp, monkeypatch, *, count=2, authorized=True):
+def _page(qapp, monkeypatch, *, count=2, authorized=True, broker="SIM"):
     events = []
     monkeypatch.setattr(manual_live_trace, "new_trace_id", lambda: "ui-trace-test")
     monkeypatch.setattr(
@@ -32,11 +32,11 @@ def _page(qapp, monkeypatch, *, count=2, authorized=True):
     monkeypatch.setattr(order_authorization, "authorize_order",
                         lambda *_args: SimpleNamespace(authorized=True))
     store = AccountStore()
-    store.add("ACC-1", "SIM", "Account One")
+    store.add("ACC-1", broker, "Account One")
     store.set_active("ACC-1")
     queue = OrderQueue()
     for i in range(count):
-        queue.enqueue(Order(f"N{i}", 1, 100, 1), "ACC-1", "SIM")
+        queue.enqueue(Order(f"N{i}", 1, 100, 1), "ACC-1", broker)
     page = OrderConfigurationPage(store, order_queue=queue)
     page.set_order_authorizer_factory(
         lambda: lambda *_args: SimpleNamespace(authorized=authorized)
@@ -396,14 +396,14 @@ def test_scheduled_report_exports_each_order_turn(qapp, monkeypatch, tmp_path):
             ]
             first_turn = detail_rows[1].findall("s:c", ns)
             assert values(detail_rows[1])[:8] == [
-                "1", "account-1", "SYM0", "1", "Block 11", "بیداری تا تحویل", "20", "ns"
+                "1", "account-1", "SYM", "1", "Block 11", "زمان‌بندی تا بیداری", "10", "ns"
             ]
             assert next(cell for cell in first_turn if cell.get("r") == "G2").get("t") is None
             assert values(detail_rows[4])[:7] == [
-                "1", "account-1", "SYM0", "1", "Block 11", "POST تا NATS", None
+                "1", "account-1", "SYM", "1", "Block 11", "POST تا پاسخ HTTP", "30"
             ]
             assert values(detail_rows[6])[:7] == [
-                "1", "account-1", "SYM0", "2", "Block 11", "بیداری تا تحویل", None
+                "1", "account-1", "SYM", "2", "Block 11", "زمان‌بندی تا بیداری", ""
             ]
     finally:
         page.close()
@@ -546,6 +546,90 @@ def test_confirm_yes_occurs_between_prearm_and_post_confirm_gates(qapp, monkeypa
         assert [e["order_index"] for e in confirm_events] == [0, 1]
         assert all(e["trace_id"] == "ui-trace-test" for e in events)
         assert not any(e["stage"] == "engine_entry" for e in events)
+    finally:
+        page.close()
+
+
+def test_mofid_once_confirmation_uses_bound_calculator_total(qapp, monkeypatch):
+    from brokers.mofid.calculator_result_store import MOFID_CALCULATOR_RESULTS
+    page, events, queue = _page(qapp, monkeypatch, broker="مفید", count=1)
+    entry = queue.list_pending()[0]
+    order = entry.order
+    # Keep the fixture a structurally valid prepared order: prearm performs
+    # real order validation before the confirmation amount is rendered.
+    order.price = 100
+    order.quantity = 1
+    order.ins_code = "INS-1"
+    order.mofid_buy_calculator_total = 12345
+    order.mofid_buy_calculator_account_id = "ACC-1"
+    order.mofid_buy_calculator_broker_name = "مفید"
+    order.mofid_buy_calculator_ins_code = "INS-1"
+    order.mofid_buy_calculator_side = order.side
+    order.mofid_buy_calculator_price = order.price
+    order.mofid_buy_calculator_quantity = order.quantity
+    saved = MOFID_CALCULATOR_RESULTS.record(
+        account_id="ACC-1", broker_name="مفید", ins_code="INS-1",
+        side=order.side, price=order.price, quantity=order.quantity, total=12345,
+    )
+    order.mofid_buy_calculator_result_id = saved.result_id
+    summaries = []
+    page._run_mode = "live"
+    page._schedule_locked = False
+    page._schedule_state = "در حال پیکربندی"
+    page._test_mode = True
+    page.live_mode_button.setChecked(True)
+    page._live_authorization = SimpleNamespace(authorized=True)
+    page._live_scope_rejection = lambda *_args: None
+    page._live_snapshot = lambda *_args: "snapshot"
+    page._live_snapshot_unchanged = lambda *_args: True
+    page._authentication_service_factory = lambda: SimpleNamespace(get_purchase_power=lambda _account_id: 1000)
+    page._order_authorizer_factory = lambda: lambda *_args: SimpleNamespace(authorized=True)
+    page.set_session_manager(object())
+    page._confirm_live_start = lambda summary: summaries.append(summary) or False
+    page._live_prearm_factory = lambda *_args: SimpleNamespace(prepare=lambda _targets: (
+        "execution", SimpleNamespace(valid=True, checks_succeeded=True, message="", orders=())
+    ))
+    try:
+        page._schedule_locked = False
+        page._run_test_pass()
+        assert summaries and "مبلغ 12345" in summaries[0], events
+        assert f"مبلغ {order.price * order.quantity}" not in summaries[0]
+
+        # Evidence is tied to all order identity/shape fields; a mismatch is
+        # rejected before the confirmation callback.
+        order.mofid_buy_calculator_ins_code = "OTHER-INS"
+        MOFID_CALCULATOR_RESULTS.record(
+            account_id="ACC-1", broker_name="مفید", ins_code="OTHER-INS",
+            side=order.side, price=order.price, quantity=order.quantity, total=12345,
+        )
+        summaries.clear()
+        page._run_test_pass()
+        assert summaries == []
+
+        # Non-Mofid BUY orders retain the legacy price-times-quantity amount.
+        page, _events, queue = _page(qapp, monkeypatch, broker="SIM", count=1)
+        ordinary = queue.list_pending()[0].order
+        ordinary.price = 100
+        ordinary.quantity = 2
+        ordinary.ins_code = "SIM-INS"
+        page._run_mode = "live"
+        page._schedule_state = "در حال پیکربندی"
+        page._test_mode = True
+        page._live_scope_rejection = lambda *_args: None
+        page._live_snapshot = lambda *_args: "snapshot"
+        page._live_snapshot_unchanged = lambda *_args: True
+        page._authentication_service_factory = lambda: SimpleNamespace(get_purchase_power=lambda _account_id: 1000)
+        page.set_session_manager(object())
+        ordinary_summaries = []
+        page._confirm_live_start = lambda summary: ordinary_summaries.append(summary) or False
+        page._live_prearm_factory = lambda *_args: SimpleNamespace(prepare=lambda _targets: (
+            "execution", SimpleNamespace(valid=True, checks_succeeded=True, message="", orders=())
+        ))
+        try:
+            page._run_test_pass()
+            assert ordinary_summaries and f"مبلغ {ordinary.price * ordinary.quantity}" in ordinary_summaries[0]
+        finally:
+            page.close()
     finally:
         page.close()
 

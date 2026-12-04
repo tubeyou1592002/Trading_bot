@@ -25,11 +25,23 @@ def _nonnegative_decimal(value):
     return number
 
 
+def _valid_volume(value):
+    """Validate a raw JSON integer without assigning meaning to zero."""
+    if type(value) is not int:
+        raise ValueError("Invalid Mofid valid volume")
+    if value < 0:
+        raise ValueError("Invalid Mofid valid volume")
+    return value
+
+
 class MofidInstrumentProvider(InstrumentProvider):
-    def __init__(self, tsetmc_client, adapter):
+    def __init__(self, tsetmc_client, adapter, *, broker=None):
         self._tsetmc = tsetmc_client
         self._adapter = adapter
+        self._broker = broker
         self._cache = {}
+        if broker is not None:
+            broker._instrument_provider = self
 
     def _catalogue_symbol(self, isin):
         catalogue = self._adapter._read_symbol_data(
@@ -73,6 +85,16 @@ class MofidInstrumentProvider(InstrumentProvider):
                 raise InstrumentLookupError("Mofid market data is empty or ambiguous",
                                             stage=stage, reason_code="DETAILS_EMPTY")
             market = rows[0]
+            try:
+                valid_volumes = {
+                    "min_valid_buy_volume": _valid_volume(market.get("minValidBuyVolume")),
+                    "max_valid_buy_volume": _valid_volume(market.get("maxValidBuyVolume")),
+                    "min_valid_sell_volume": _valid_volume(market.get("minValidSellVolume")),
+                    "max_valid_sell_volume": _valid_volume(market.get("maxValidSellVolume")),
+                }
+            except (TypeError, ValueError):
+                raise InstrumentLookupError("Mofid valid volume is missing or invalid",
+                                            stage="market_data", reason_code="LOOKUP_FAILED") from None
             stage = "symbol_info"
             info = self._adapter._read_symbol_data(
                 "/symbols/api/MarketData/symbol-info-data", {"isin": isin}
@@ -86,6 +108,12 @@ class MofidInstrumentProvider(InstrumentProvider):
                 raise InstrumentLookupError("Mofid pricing field buyCommission is missing or invalid",
                                             stage=stage, reason_code="PRICING_FIELD_INVALID",
                                             diagnostic={"field": "buyCommission"}) from None
+            try:
+                sell_commission = _nonnegative_decimal(_value(catalogue, "sellCommission"))
+            except ValueError:
+                raise InstrumentLookupError("Mofid pricing field sellCommission is missing or invalid",
+                                            stage=stage, reason_code="PRICING_FIELD_INVALID",
+                                            diagnostic={"field": "sellCommission"}) from None
             try:
                 buy_ratio = _nonnegative_decimal(_value(market, "buyRatio"))
             except ValueError:
@@ -103,8 +131,10 @@ class MofidInstrumentProvider(InstrumentProvider):
                 lot_size=_value(catalogue, "minDealableCount"),
                 maximum_order_quantity_for_buy=_value(market, "maxValidBuyVolume"),
                 maximum_order_quantity_for_sell=_value(market, "maxValidSellVolume"),
+                **valid_volumes,
                 fixed_price_tick=_value(market, "priceTickSize"),
                 buy_commission=buy_commission,
+                sell_commission=sell_commission,
                 hide_price=_value(catalogue, "hidePrice"),
                 csize=_value(catalogue, "csize"),
                 buy_ratio=buy_ratio,

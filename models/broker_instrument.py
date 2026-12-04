@@ -28,10 +28,18 @@ class BrokerInstrument:
     maximum_order_quantity_for_buy: int | None = None
     maximum_order_quantity_for_sell: int | None = None
 
+    # Raw Mofid valid-volume limits. Zero is preserved but has no assigned
+    # meaning; consumers must fail closed until a semantics policy exists.
+    min_valid_buy_volume: int | None = None
+    max_valid_buy_volume: int | None = None
+    min_valid_sell_volume: int | None = None
+    max_valid_sell_volume: int | None = None
+
     bid_ask_list: list | None = None
 
     is_fund: bool = False
     buy_commission: int | float | None = None
+    sell_commission: int | float | None = None
     hide_price: int | float | None = None
     csize: int | float | None = None
     buy_ratio: int | float | None = None

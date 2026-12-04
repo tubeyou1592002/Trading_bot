@@ -190,9 +190,17 @@ class OrderValidator:
                     "موجودی قابل معامله T1 منفی است."
                 )
 
-            required_cash = (
-                order.price * order.quantity
-            )
+            mofid_total = order.mofid_buy_calculator_total
+            if mofid_total is not None:
+                if type(mofid_total) is not int or mofid_total < 0:
+                    raise OrderValidationError(
+                        "مجموع محاسبه‌گر خرید معتبر نیست."
+                    )
+                required_cash = mofid_total
+            else:
+                required_cash = (
+                    order.price * order.quantity
+                )
 
             if required_cash > tradable_balance_t1:
                 raise OrderValidationError(

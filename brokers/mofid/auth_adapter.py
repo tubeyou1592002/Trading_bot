@@ -245,6 +245,7 @@ class MofidAuthenticationAdapter(AuthenticationAdapter):
         if isinstance(expires_in, bool) or not isinstance(expires_in, int) or expires_in <= 0:
             raise IncompleteLoginError("Mofid token response is incomplete")
         self._authenticated = AuthenticatedSession(body["access_token"], self._username)
+        object.__setattr__(self._authenticated, "_http_session", self._session)
         self._same_login_session = None
         self._same_login_token = None
 
@@ -389,6 +390,11 @@ class MofidAuthenticationAdapter(AuthenticationAdapter):
             return body
         except Exception:
             raise AuthenticationUnavailableError("Mofid symbol data is unavailable") from None
+
+    @property
+    def http_session(self):
+        """The adapter-owned session; callers must retain account binding."""
+        return self._session
 
 def make_mofid_adapter_factory(broker_manager=None, *, client_id, redirect_uri, build_no,
                                viewport_width=1366, viewport_height=768, platform_info=None):

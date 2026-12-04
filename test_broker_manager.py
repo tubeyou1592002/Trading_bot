@@ -235,6 +235,26 @@ def test_account_scoped_brokers_and_providers_are_isolated_and_cached():
     assert "only-a" not in provider_b._cache
 
 
+def test_generic_mofid_provider_fails_closed_without_account_adapter():
+    manager = BrokerManager()
+    try:
+        manager.get_instrument_provider("مفید")
+    except ValueError as exc:
+        assert "account-bound adapter" in str(exc)
+    else:
+        raise AssertionError("generic Mofid provider lookup must fail closed")
+    assert "مفید" not in manager.providers
+
+
+def test_account_scoped_mofid_provider_constructs_without_network():
+    manager = BrokerManager()
+    provider = manager.get_instrument_provider_for_account("mofid-account", "مفید")
+    broker = manager.get_for_account("mofid-account", "مفید")
+    assert provider._broker is broker
+    assert provider._adapter is broker.adapter
+    assert broker.adapter is not None
+
+
 def test_account_scope_fails_closed_for_invalid_or_unavailable_brokers():
     manager = BrokerManager()
     for account_id in (None, "", "   "):

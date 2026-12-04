@@ -364,8 +364,13 @@ def test_auto_amount_debounces_typing_to_one_commission_request(qapp):
     assert broker.calls == []
     assert page._auto_amount_timer.remainingTime() > 0
     from PySide6.QtTest import QTest
+    # Keep the Python wrapper alive while the queued timer starts and the
+    # worker finishes; Qt may otherwise delete the wrapper during teardown.
+    QTest.qWait(260)
+    worker = page._auto_amount_thread
+    assert worker is not None
     QTest.qWait(300)
-    page._auto_amount_thread.wait(3000)
+    worker.wait(3000)
     qapp.processEvents()
     assert broker.calls == [("commission", "NSC-PREVIEW", 1000, 10, 1)]
 
@@ -526,6 +531,172 @@ def test_mofid_math_and_budget_fail_closed(qapp):
     with pytest.raises(ValueError):
         page._calculate_buy_preview(snap)
     assert broker.calls == []
+
+
+def test_confirmed_mofid_total_is_bound_to_queued_buy_and_not_payload(qapp):
+    from brokers.mofid.calculator_result_store import MOFID_CALCULATOR_RESULTS
+    from core.order_queue import OrderQueue
+    from models.order import BUY, SELL, Order
+    from types import SimpleNamespace
+
+    store = AccountStore(repository=False)
+    store.add("M", "مفید", "مفید")
+    store.set_active("M")
+    MOFID_CALCULATOR_RESULTS._latest_by_account.clear()
+    page = OrderConfigurationPage(store, order_queue=OrderQueue())
+    instrument = Instrument(symbol="نماد", name="نام", ins_code="INS")
+    page.config.select_instrument(instrument)
+    page._order_nsc_id = "ISIN"
+    page._order_identity_account = "M"
+    page._order_identity_broker = "مفید"
+    page._order_identity_instrument = "INS"
+    page._order_identity_scope = ("M", "مفید", "INS")
+    page._order_authorization = lambda *_: SimpleNamespace(authorized=True)
+    page._buy_preview_dialog_snapshot = ("M", "مفید", "INS", "ISIN", 100, 0, BUY)
+    page._buy_preview_snapshot_value = page._buy_preview_dialog_snapshot + (1000,)
+    page.preview_price_input = type("Input", (), {"text": lambda self: "100"})()
+    page.preview_amount_input = type("Input", (), {"text": lambda self: "1000"})()
+    page._buy_preview_result = {"price": 100, "quantity": 5, "amount": 500,
+                                "fee": 7, "total": 507}
+    page.preview_confirm_button = type("Button", (), {"setEnabled": lambda *_: None})()
+    page._buy_preview_dialog = type("Dialog", (), {"accept": lambda *_: None})()
+    page._apply_buy_preview()
+    page._order_authorization = lambda *_: SimpleNamespace(authorized=True)
+    assert page._on_add_to_queue()
+    order = page.order_queue.list_pending()[0].order
+    assert order.mofid_buy_calculator_total == 507
+    assert "mofid_buy_calculator_total" not in order.to_payload()
+
+    page.price_input.setText("101")
+    assert page._confirmed_mofid_buy_total is None
+    assert page._on_add_to_queue()
+    assert page.order_queue.list_pending()[-1].order.mofid_buy_calculator_total is None
+
+    assert SELL == 2
+    assert Order(nsc_id="x", side=BUY, price=1, quantity=1).mofid_buy_calculator_total is None
+
+
+@pytest.mark.parametrize("change", ["account", "instrument"])
+def test_confirmed_mofid_total_not_attached_after_identity_change(qapp, change):
+    from core.order_queue import OrderQueue
+    from types import SimpleNamespace
+
+    store = AccountStore(repository=False)
+    store.add("M", "مفید", "مفید")
+    store.add("M2", "مفید", "مفید دیگر")
+    store.set_active("M")
+    from brokers.mofid.calculator_result_store import MOFID_CALCULATOR_RESULTS
+    MOFID_CALCULATOR_RESULTS._latest_by_account.clear()
+    queue = OrderQueue()
+    page = OrderConfigurationPage(store, order_queue=queue)
+    page.config.select_instrument(Instrument(symbol="نماد", name="نام", ins_code="INS"))
+    page._order_nsc_id = "ISIN"
+    page._order_identity_account = "M"
+    page._order_identity_broker = "مفید"
+    page._order_identity_instrument = "INS"
+    page._order_identity_scope = ("M", "مفید", "INS")
+    page._order_authorization = lambda *_: SimpleNamespace(authorized=True)
+    page._buy_preview_dialog_snapshot = ("M", "مفید", "INS", "ISIN", 100, 0, 1)
+    page._buy_preview_snapshot_value = page._buy_preview_dialog_snapshot + (1000,)
+    page.preview_price_input = type("Input", (), {"text": lambda self: "100"})()
+    page.preview_amount_input = type("Input", (), {"text": lambda self: "1000"})()
+    page._buy_preview_result = {"price": 100, "quantity": 5, "amount": 500,
+                                "fee": 7, "total": 507}
+    page.preview_confirm_button = type("Button", (), {"setEnabled": lambda *_: None})()
+    page._buy_preview_dialog = type("Dialog", (), {"accept": lambda *_: None})()
+    page._apply_buy_preview()
+    assert page._confirmed_mofid_buy_total == 507
+
+    if change == "account":
+        store.set_active("M2")
+        page._order_identity_account = "M2"
+        page._order_identity_scope = ("M2", "مفید", "INS")
+    else:
+        page.config.select_instrument(Instrument(symbol="new", name="new", ins_code="INS2"))
+        page._order_identity_instrument = "INS2"
+        page._order_identity_scope = ("M", "مفید", "INS2")
+    assert page._on_add_to_queue()
+    assert queue.list_pending()[0].order.mofid_buy_calculator_total is None
+
+
+@pytest.mark.parametrize(("broker_name", "side"), [("آگاه", 1), ("مفید", 2)])
+def test_queue_metadata_only_for_confirmed_mofid_buy(qapp, broker_name, side):
+    from core.order_queue import OrderQueue
+    from types import SimpleNamespace
+
+    store = AccountStore(repository=False)
+    store.add("A", broker_name, "حساب")
+    store.set_active("A")
+    queue = OrderQueue()
+    page = OrderConfigurationPage(store, order_queue=queue)
+    page.config.select_instrument(Instrument(symbol="نماد", name="نام", ins_code="INS"))
+    page._order_nsc_id = "ISIN"
+    page._order_identity_account = "A"
+    page._order_identity_broker = broker_name
+    page._order_identity_instrument = "INS"
+    page._order_identity_scope = ("A", broker_name, "INS")
+    page._order_authorization = lambda *_: SimpleNamespace(authorized=True)
+    page.config.set_side(side)
+    page.config.set_price(100)
+    page.config.set_quantity(5)
+    page._confirmed_mofid_buy_total = 507
+    page._confirmed_mofid_buy_snapshot = ("A", "مفید", "INS", 1, 100, 5)
+    assert page._on_add_to_queue()
+    assert queue.list_pending()[0].order.mofid_buy_calculator_total is None
+
+
+def test_unconfirmed_mofid_preview_does_not_attach_queue_metadata(qapp):
+    from core.order_queue import OrderQueue
+    from types import SimpleNamespace
+
+    store = AccountStore(repository=False)
+    store.add("M", "مفید", "مفید")
+    store.set_active("M")
+    queue = OrderQueue()
+    page = OrderConfigurationPage(store, order_queue=queue)
+    page.config.select_instrument(Instrument(symbol="نماد", name="نام", ins_code="INS"))
+    page._order_nsc_id = "ISIN"
+    page._order_identity_account = "M"
+    page._order_identity_broker = "مفید"
+    page._order_identity_instrument = "INS"
+    page._order_identity_scope = ("M", "مفید", "INS")
+    page._order_authorization = lambda *_: SimpleNamespace(authorized=True)
+    page.config.set_side(1)
+    page.config.set_price(100)
+    page.config.set_quantity(5)
+    page._buy_preview_result = {"price": 100, "quantity": 5, "total": 507}
+    assert page._on_add_to_queue()
+    assert queue.list_pending()[0].order.mofid_buy_calculator_total is None
+
+
+def test_order_positional_arguments_keep_existing_field_order():
+    from datetime import datetime
+    from models.order import Order
+
+    creation_date = datetime(2024, 1, 1)
+    validity_date = datetime(2024, 1, 2)
+    order = Order("x", 1, 2, 3, "ins", 4, "category", 5, creation_date,
+                  6, 7, validity_date)
+    assert order.validity_type == 4
+    assert order.category_id == "category"
+    assert order.bank_account_id == 5
+    assert order.creation_date == creation_date
+    assert order.disclosed_quantity == 6
+    assert order.minimum_quantity == 7
+    assert order.validity_date == validity_date
+    assert order.mofid_buy_calculator_total is None
+
+
+@pytest.mark.parametrize("total", [-1, True, 1.0, "1", None])
+def test_confirmation_rejects_non_exact_or_negative_mofid_total(qapp, total):
+    page = _mofid_calculator_page(qapp)
+    page._start_buy_preview()
+    page._buy_preview_thread.wait(3000)
+    qapp.processEvents()
+    page._buy_preview_result["total"] = total
+    page._apply_buy_preview()
+    assert page._confirmed_mofid_buy_total is None
+    assert page._confirmed_mofid_buy_snapshot is None
 
 
 @pytest.mark.parametrize("field,value", [

@@ -2,9 +2,22 @@ from typing import TYPE_CHECKING
 from threading import RLock
 
 from .agaah import AgaahBroker, AgaahInstrumentProvider
+from brokers.mofid.auth_adapter import make_mofid_adapter_factory
+from brokers.mofid.broker import MofidBroker
+from brokers.mofid.instrument_provider import MofidInstrumentProvider
+from market.tsetmc import TSETMC
 
 if TYPE_CHECKING:
     from brokers.base import InstrumentProvider
+
+
+def _mofid_provider_factory(broker):
+    """Build a provider only when the broker has account-bound credentials."""
+    if broker.adapter is None:
+        raise ValueError(
+            "Mofid instrument provider requires an account-bound adapter"
+        )
+    return MofidInstrumentProvider(TSETMC(), broker.adapter, broker=broker)
 
 
 class BrokerManager:
@@ -22,6 +35,15 @@ class BrokerManager:
         self.register(
             "آگاه", AgaahBroker(), AgaahInstrumentProvider,
             broker_factory=AgaahBroker,
+        )
+        self.register(
+            "مفید", MofidBroker(),
+            _mofid_provider_factory,
+            broker_factory=lambda: MofidBroker(make_mofid_adapter_factory(
+                client_id="easy_pkce",
+                redirect_uri="https://d.easytrader.ir/auth-callback",
+                build_no="59762",
+            ), live_trading_enabled=True),
         )
 
     def register(self, name, broker, provider_class, broker_factory=None):

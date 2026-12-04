@@ -133,6 +133,7 @@ from ui.manual_live_trace import log_event as _diagnostic_log_event
 from ui.manual_live_trace import new_trace_id as _new_diagnostic_request_id
 
 from models.order import BUY, SELL, Order
+from brokers.mofid.calculator_result_store import MOFID_CALCULATOR_RESULTS
 from models.trading_state import (
     MARKET_STATUS_GREEN,
     MarketStatus,
@@ -1161,6 +1162,9 @@ class OrderConfigurationPage(QWidget):
         self._buy_preview_thread = None
         self._buy_preview_dialog = None
         self._buy_preview_result = None
+        self._confirmed_mofid_buy_total = None
+        self._confirmed_mofid_buy_snapshot = None
+        self._confirmed_mofid_buy_result_id = None
         self._auto_amount_request_id = 0
         self._auto_amount_worker = None
         self._auto_amount_thread = None
@@ -1413,6 +1417,7 @@ class OrderConfigurationPage(QWidget):
         self.quantity_range_hint = QLabel("", self.quantity_input)
         self._setup_limit_hint(self.quantity_input, self.quantity_range_hint, "quantityRangeHint")
         self.quantity_input.editingFinished.connect(self._on_quantity_changed)
+        self.quantity_input.textChanged.connect(self._invalidate_buy_preview)
         self.quantity_input.textChanged.connect(self._schedule_auto_amount)
         form_grid.addWidget(self.quantity_input, 3, 1)
 
@@ -2550,10 +2555,37 @@ class OrderConfigurationPage(QWidget):
             self._buy_preview_result = None
             self.preview_confirm_button.setEnabled(False)
             return
+        record = self._active_account_record()
+        if (record is not None and record.broker_name == "مفید" and current[6] == BUY
+                and (type(result.get("total")) is not int or result["total"] < 0)):
+            self._confirmed_mofid_buy_total = None
+            self._confirmed_mofid_buy_snapshot = None
+            self.preview_confirm_button.setEnabled(False)
+            return
         self.price_input.setText(str(result["price"]))
         self.quantity_input.setText(str(result["quantity"]))
         self.config.set_price(result["price"])
         self.config.set_quantity(result["quantity"])
+        instrument = self.config.selected_instrument
+        if record is not None and record.broker_name == "مفید" and current[6] == BUY:
+            total = result.get("total")
+            if type(total) is int and total >= 0:
+                saved = MOFID_CALCULATOR_RESULTS.record(
+                    account_id=record.account_id, broker_name=record.broker_name,
+                    ins_code=getattr(instrument, "ins_code", None), side=current[6],
+                    price=result["price"], quantity=result["quantity"], total=total,
+                )
+                self._confirmed_mofid_buy_total = total
+                self._confirmed_mofid_buy_result_id = saved.result_id
+                self._confirmed_mofid_buy_snapshot = (
+                    record.account_id, record.broker_name,
+                    getattr(instrument, "ins_code", None), current[6],
+                    result["price"], result["quantity"],
+                )
+            else:
+                self._confirmed_mofid_buy_total = None
+                self._confirmed_mofid_buy_snapshot = None
+                self._confirmed_mofid_buy_result_id = None
         self.base_amount_label.setText(f"{result['amount']:,}")
         self.fee_label.setText(f"{result['fee']:,}")
         self.final_amount_label.setText(f"{result['total']:,}")
@@ -2563,6 +2595,9 @@ class OrderConfigurationPage(QWidget):
     def _invalidate_buy_preview(self, *_):
         self._buy_preview_request_id += 1
         self._buy_preview_result = None
+        self._confirmed_mofid_buy_total = None
+        self._confirmed_mofid_buy_result_id = None
+        self._confirmed_mofid_buy_snapshot = None
         if self._buy_preview_dialog is not None:
             self.preview_confirm_button.setEnabled(False)
 
@@ -3530,6 +3565,25 @@ class OrderConfigurationPage(QWidget):
             quantity=quantity,
             ins_code=getattr(instrument, "ins_code", ""),
         )
+        confirmed_snapshot = (
+            record.account_id, record.broker_name, ins_code, side, price, quantity
+        )
+        if record.broker_name == "مفید" and side == BUY:
+            saved = MOFID_CALCULATOR_RESULTS.matches(
+                record.account_id, broker_name=record.broker_name, ins_code=ins_code,
+                side=side, price=price, quantity=quantity,
+            )
+            if (saved is not None
+                    and saved.result_id == self._confirmed_mofid_buy_result_id
+                    and self._confirmed_mofid_buy_snapshot == confirmed_snapshot):
+                order.mofid_buy_calculator_total = saved.total
+                order.mofid_buy_calculator_result_id = saved.result_id
+                (order.mofid_buy_calculator_account_id,
+                 order.mofid_buy_calculator_broker_name,
+                 order.mofid_buy_calculator_ins_code,
+                 order.mofid_buy_calculator_side,
+                 order.mofid_buy_calculator_price,
+                 order.mofid_buy_calculator_quantity) = confirmed_snapshot
         # UI-5 Task 3: keep the user-selected symbol in the UI layer, keyed
         # by this exact Order object. ``Order`` carries no symbol and the
         # broker nscId must never reach a result row, so the display symbol
@@ -4642,14 +4696,45 @@ class OrderConfigurationPage(QWidget):
                 self._show_live_not_sent(entries, getattr(prepared_batch, "message", STRINGS.LIVE_NOT_READY))
                 return
             trace_gate("prearm_m6_result", classification="OK")
+            confirmation_amounts = []
+            for entry in entries:
+                order = entry.order
+                amount = order.price * order.quantity
+                if record.broker_name == "مفید" and order.side == BUY:
+                    result = MOFID_CALCULATOR_RESULTS.matches(
+                        entry.account_id, broker_name=entry.broker_name,
+                        ins_code=getattr(order, "ins_code", None), side=order.side,
+                        price=order.price, quantity=order.quantity,
+                    )
+                    evidence = (
+                        getattr(order, "mofid_buy_calculator_account_id", None),
+                        getattr(order, "mofid_buy_calculator_broker_name", None),
+                        getattr(order, "mofid_buy_calculator_ins_code", None),
+                        getattr(order, "mofid_buy_calculator_side", None),
+                        getattr(order, "mofid_buy_calculator_price", None),
+                        getattr(order, "mofid_buy_calculator_quantity", None),
+                    )
+                    expected = (entry.account_id, entry.broker_name,
+                                getattr(order, "ins_code", None), order.side,
+                                order.price, order.quantity)
+                    total = getattr(order, "mofid_buy_calculator_total", None)
+                    if (result is None or result.result_id != getattr(order, "mofid_buy_calculator_result_id", None)
+                            or result.total != total or evidence != expected
+                            or type(total) is not int or total < 0):
+                        trace_gate("confirmation_amount", reason_code="CALCULATOR_EVIDENCE_INVALID",
+                                   classification="BLOCKED")
+                        self._show_live_not_sent(entries, STRINGS.LIVE_NOT_READY)
+                        return
+                    amount = total
+                confirmation_amounts.append(amount)
             summary = STRINGS.LIVE_CONFIRM_ONCE_SUMMARY.format(
                 destination=self._live_destination(record),
                 orders=STRINGS.format_persian_digits(len(entries)),
                 details="\n".join(
                     f"{entry.order.nsc_id} | {entry.order.side} | "
                     f"قیمت {entry.order.price} × تعداد {entry.order.quantity} | "
-                    f"مبلغ {entry.order.price * entry.order.quantity}"
-                    for entry in entries
+                    f"مبلغ {amount}"
+                    for entry, amount in zip(entries, confirmation_amounts)
                 ),
             )
             if not self._confirm_live_start(summary):

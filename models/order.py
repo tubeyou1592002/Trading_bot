@@ -28,6 +28,16 @@ class Order:
     minimum_quantity: int | None = None
     validity_date: datetime | None = None
 
+    # Offline calculator evidence; intentionally excluded from broker payloads.
+    mofid_buy_calculator_total: int | None = None
+    mofid_buy_calculator_account_id: str | None = None
+    mofid_buy_calculator_broker_name: str | None = None
+    mofid_buy_calculator_ins_code: str | None = None
+    mofid_buy_calculator_side: int | None = None
+    mofid_buy_calculator_price: int | None = None
+    mofid_buy_calculator_quantity: int | None = None
+    mofid_buy_calculator_result_id: str | None = None
+
     def __post_init__(self):
         if self.creation_date is None:
             self.creation_date = datetime.now(
